@@ -12,10 +12,17 @@
 // (Code > Download ZIP), then register it via
 // Arduino IDE: Sketch > Include Library > Add .ZIP Library
 //
+// CaptivePortalSettings (https://github.com/ksasao/CaptivePortalSettings) and, from the
+// Library Manager, "ESP Async WebServer" and "Async TCP" by ESP32Async
+//
+// Data is sent to the serial port and, if Wi-Fi is configured, to ws://<device>/ws.
+// Hold the button for 1.5s and release it to open the settings (Wi-Fi: scent-setup-XXXXXX).
+//
 // Reference:
 //   https://twitter.com/ksasao/status/1479108937861709825
-#include "M5Atom.h"
+#include <Wire.h>
 #include "bme68xLibrary.h"
+#include "ScentNetwork.h"
 
 #define NEW_GAS_MEAS (BME68X_GASM_VALID_MSK | BME68X_HEAT_STAB_MSK | BME68X_NEW_DATA_MSK)
 #define MEAS_DUR 140
@@ -26,6 +33,13 @@
 #define SDA_PIN 26
 #define SCL_PIN 32
 #define BME688_I2C_ADDR 0x77
+#define LED_PIN 27
+
+// LED colors
+#define LED_BOOT 0xf00000
+#define LED_IDLE 0x0000f0        // no Wi-Fi connection (serial only)
+#define LED_IDLE_WIFI 0x00a0f0   // connected to Wi-Fi
+#define LED_SETTINGS 0xf0a000    // settings mode (blink)
 
 #include <math.h>
 
@@ -62,6 +76,28 @@ Bme68x bme;
 uint32_t last_valid_ms = 0;
 uint32_t last_recover_attempt_ms = 0;
 
+void set_led(uint32_t rgb)
+{
+  static uint32_t last = 0xffffffff;
+  if (rgb == last) return;
+  last = rgb;
+  const uint32_t level = ledBrightness();
+  rgbLedWrite(LED_PIN, ((rgb >> 16) & 0xff) * level / 100,
+              ((rgb >> 8) & 0xff) * level / 100, (rgb & 0xff) * level / 100);
+}
+
+void set_idle_led()
+{
+  set_led(networkConnected() ? LED_IDLE_WIFI : LED_IDLE);
+}
+
+String read_sensor_id()
+{
+  char buf[9];
+  snprintf(buf, sizeof(buf), "%08lX", (unsigned long)bme.getUniqueId());
+  return String(buf);
+}
+
 bool init_bme688()
 {
   /* initializes the sensor based on I2C library */
@@ -92,6 +128,7 @@ bool init_bme688()
 
   bme.setHeaterProf(tempProf, mulProf, sharedHeatrDur, 10);
   bme.setOpMode(BME68X_PARALLEL_MODE);
+  networkSetSensorId(read_sensor_id().c_str());
   return true;
 }
 
@@ -100,13 +137,15 @@ bool init_bme688()
  */
 void setup(void)
 {
-  M5.begin(true, false, true);
-  delay(50);
-    
   Serial.begin(115200);
+  delay(50);
+  if (networkBegin())
+  {
+    return; // settings mode
+  }
   Wire.begin(SDA_PIN, SCL_PIN);
 
-  M5.dis.drawpix(0, 0xf00000);
+  set_led(LED_BOOT);
   delay(1000);
 
   while (!Serial)
@@ -120,7 +159,12 @@ void setup(void)
 
 void loop(void)
 {
-  M5.update();
+  if (networkLoop())
+  {
+    set_led((millis() / 500) % 2 ? LED_SETTINGS : 0);
+    return; // settings mode
+  }
+
   /* Handle serial commands from host */
   if (Serial.available() > 0)
   {
@@ -128,17 +172,18 @@ void loop(void)
     cmd.trim();
     if (cmd == "id")
     {
-      uint32_t uid = bme.getUniqueId();
-      char buf[9];
-      snprintf(buf, sizeof(buf), "%08lX", (unsigned long)uid);
-      Serial.println("ID," + String(buf));
+      Serial.println("ID," + read_sensor_id());
+    }
+    else
+    {
+      networkHandleCommand(cmd);
     }
   }
 
   bme68xData data;
   uint8_t nFieldsLeft = 0;
   bool has_valid_measurement = false;
-  M5.dis.drawpix(0, 0x0000f0);
+  set_idle_led();
   /* data being fetched for every 140ms */
   delay(MEAS_DUR);
 
@@ -151,9 +196,9 @@ void loop(void)
       {
         has_valid_measurement = true;
         if(data.gas_index == 9){
-          M5.dis.drawpix(0, 0x00f000);
+          set_led(0x00f000);
         }else{
-          M5.dis.drawpix(0, 0xf060f0);
+          set_led(0xf060f0);
         }
         float current = log(data.gas_resistance); // Log scale works well due to large variation in gas resistance
         
@@ -167,11 +212,9 @@ void loop(void)
         // Calculate CRC-8 (AUTOSAR polynomial 0x31)
         uint8_t crc = crc8(dataStr);
         
-        Serial.print(dataStr + ",");
-        Serial.print(String(crc, HEX));
-        Serial.println();
+        publishLine(dataStr + "," + String(crc, HEX));
         delay(20);
-        M5.dis.drawpix(0, 0x0000f0);
+        set_idle_led();
       }
     } while (nFieldsLeft);
   }
@@ -181,11 +224,11 @@ void loop(void)
     if ((bme.checkStatus() == BME68X_ERROR) && ((uint32_t)(millis() - last_recover_attempt_ms) >= SENSOR_RECOVER_INTERVAL_MS))
     {
       last_recover_attempt_ms = millis();
-      Serial.println("WARN,BME688 communication error. Reinitializing sensor...");
+      publishLine("WARN,BME688 communication error. Reinitializing sensor...");
       if (init_bme688())
       {
         last_valid_ms = millis();
-        Serial.println("INFO,BME688 reinitialized");
+        publishLine("INFO,BME688 reinitialized");
       }
     }
   }
@@ -196,7 +239,7 @@ void loop(void)
   }
   else if ((uint32_t)(millis() - last_valid_ms) > NO_DATA_RESET_MS)
   {
-    Serial.println("WARN,No valid BME688 data for 10s. Resetting...");
+    publishLine("WARN,No valid BME688 data for 10s. Resetting...");
     delay(100);
     ESP.restart();
   }

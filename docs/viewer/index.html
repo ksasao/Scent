@@ -33,16 +33,23 @@
                     <div>Connection: <span id="commText"><span id="commDot" class="dot"></span>disconnected</span></div>
                     <div>Status: <span id="status">idle</span></div>
                     <div>Session: <span id="sessionInfo">none</span></div>
+                    <div>WiFi: <span id="wifiInfo">no devices</span></div>
                     <div>Latest RX: <span id="latestRxLine">-</span></div>
                 </div>
             </div>
 
             <div class="controls">
                 <div class="controls-group">
-                    <span class="label">COM Port</span>
+                    <span class="label">USB</span>
                     <button id="refreshPortsBtn" class="btn" type="button">Refresh</button>
                     <button id="connectionToggleBtn" class="btn primary" type="button">Connect</button>
                 </div>
+
+                <form id="wifiForm" class="controls-group">
+                    <label class="label" for="wifiAddressInput">WiFi</label>
+                    <input id="wifiAddressInput" class="input" type="text" maxlength="80" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="scent-xxxxxx.local / 192.168.x.x" />
+                    <button class="btn primary" type="submit">Add</button>
+                </form>
 
                 <div class="controls-group">
                     <span class="label">Session name</span>
@@ -60,8 +67,16 @@
                 </div>
             </div>
 
-            <div class="chart-wrap">
-                <canvas id="chart"></canvas>
+            <div id="chartGrid" class="chart-grid">
+                <section id="mainCard" class="chart-card plain">
+                    <div class="chart-card-head">
+                        <strong id="mainCardTitle" class="chart-card-title">Session</strong>
+                        <button id="mainCardCloseBtn" class="btn small" type="button" hidden>Close</button>
+                    </div>
+                    <div class="chart-wrap">
+                        <canvas id="chart"></canvas>
+                    </div>
+                </section>
             </div>
         </div>
     </div>
@@ -69,6 +84,7 @@
     <script src="./js/chart.js"></script>
     <script src="./js/bridge.js"></script>
     <script src="./js/serial.js"></script>
+    <script src="./js/wifi.js"></script>
     <script src="./js/session.js"></script>
     <script src="./js/bootstrap.js"></script>
 </body>

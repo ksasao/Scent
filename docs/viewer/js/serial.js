@@ -295,6 +295,12 @@ async function connectDevice() {
                 }
             }
         }
+
+        // Ask for the WiFi address so that it can be filled in for a wireless connection.
+        // Firmware without WiFi support ignores this command.
+        if (state.isConnected) {
+            await sendCommand("wifi\n").catch((err) => console.warn("Failed to query WiFi state", err));
+        }
     } catch (err) {
         console.error(err);
         await disconnectDevice(true);
@@ -303,9 +309,7 @@ async function connectDevice() {
 }
 
 async function disconnectDevice(silent) {
-    if (state.currentSession && !state.currentSession.endIso) {
-        stopSession();
-    }
+    endSessions([state.usbSession]);
 
     state.readLoopActive = false;
 
@@ -399,6 +403,11 @@ function handleSerialLine(line) {
         return;
     }
 
+    if (line.startsWith("WIFI,")) {
+        onWifiInfoFromSerial(line);
+        return;
+    }
+
     const row = parseSensorLine(line);
     if (!row) {
         return;
@@ -411,53 +420,7 @@ function handleSerialLine(line) {
         }
     }
 
-    const sessionRunning = !!state.currentSession && !state.currentSession.endIso;
-    if (!sessionRunning) {
-        return;
-    }
-    const baseMs = Date.parse(state.currentSession.startIso);
-    const t = (Date.now() - baseMs) / 1000;
-
-    if (state.currentSession.baselineCurrents[row.ch] === null) {
-        state.currentSession.baselineCurrents[row.ch] = row.current;
-    }
-    if (!state.currentSession.baselineReady) {
-        state.currentSession.baselineReady = state.currentSession.baselineCurrents.every((v) => v !== null);
-    }
-
-    if (state.currentSession.baselineReady) {
-        const relativeCurrent = row.current - state.currentSession.baselineCurrents[row.ch];
-        datasets[row.ch].data.push({ x: t, y: relativeCurrent });
-        if (datasets[row.ch].data.length > 5000) {
-            datasets[row.ch].data.shift();
-        }
-    }
-
-    const record = {
-        t,
-        ch: row.ch,
-        temp: row.temp,
-        humidity: row.humidity,
-        pressure: row.pressure,
-        current: row.current
-    };
-    state.currentSession.records.push(record);
-    updateSessionInfo();
-    schedulePersist();
-
-    if (typeof enqueueBridgeEvent === "function") {
-        enqueueBridgeEvent("data_record", {
-            sessionId: state.currentSession.id,
-            sensorId: state.currentSession.sensorId,
-            record
-        });
-    }
-
-    if (state.xAutoRange) {
-        chart.options.scales.x.min = undefined;
-        chart.options.scales.x.max = undefined;
-    }
-    chart.update("none");
+    recordRow(state.usbSession, row);
 }
 
 async function sendCommand(text) {
