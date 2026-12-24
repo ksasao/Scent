@@ -293,6 +293,33 @@
       </div>
     </div>
 
+    <!-- ---- Step 3: WiFi ---- -->
+    <div class="card">
+      <div class="card-head">
+        <span class="step-badge">3</span>
+        <h2>WiFi で接続する（任意・複数台対応）</h2>
+      </div>
+      <div class="card-body">
+        <p>
+          WiFi を設定すると、USB ケーブルなしで複数台のデータを同時に表示・記録できます。
+        </p>
+
+        <ol>
+          <li>M5Atom Lite の正面ボタンを <strong>1.5秒以上押して離す</strong>（LED が黄色に点滅）</li>
+          <li>スマートフォンや PC で WiFi <strong>scent-setup-XXXXXX</strong> に接続する</li>
+          <li>自動で開く設定ページ（開かない場合は <strong>http://192.168.4.1/</strong>）で、ルーターの SSID・パスワード・ホスト名などを入力して保存する</li>
+          <li>PC を元の WiFi に戻し、Web可視化ページの <strong>WiFi</strong> 欄にホスト名（例: scent-xxxxxx.local）か IP アドレスを入力して <strong>Add</strong> を押す</li>
+          <li>2台目以降も同じ手順で追加する。<strong>Start Session</strong> で接続中の全台を同時に記録する</li>
+        </ol>
+
+        <div class="note">
+          <strong>Chrome / Edge:</strong> 「ローカル ネットワークへのアクセス」の確認が出たら許可してください。<br>
+          <strong>Safari / Firefox など:</strong> <strong>http://(ホスト名).local/</strong> を直接開いてください。<br>
+          <strong>注意:</strong> WiFi は 2.4GHz のみ対応です。設定用の WiFi にはパスワードがなく通信も暗号化されないため、信頼できる場所で設定してください。
+        </div>
+      </div>
+    </div>
+
   </div>
 </body>
 </html>

@@ -21,7 +21,7 @@ const bridgeState = {
     flushTimer: null,
     commandPollTimer: null,
     queue: [],
-    lastDataRecordSentAt: 0,
+    lastDataRecordSentAt: new Map(), // session id -> time
     lastHandledCommandId: null,
     sequence: 0,
     viewerStateSyncTimer: null
@@ -363,10 +363,10 @@ async function syncViewerStateToBridge() {
 function enqueueBridgeEvent(eventType, data) {
     if (eventType === "data_record") {
         const now = Date.now();
-        if (now - bridgeState.lastDataRecordSentAt < BRIDGE_SAMPLE_INTERVAL_MS) {
+        if (now - (bridgeState.lastDataRecordSentAt.get(data.sessionId) || 0) < BRIDGE_SAMPLE_INTERVAL_MS) {
             return;
         }
-        bridgeState.lastDataRecordSentAt = now;
+        bridgeState.lastDataRecordSentAt.set(data.sessionId, now);
     }
 
     bridgeState.queue.push(buildBridgeEnvelope(eventType, data));
@@ -725,12 +725,29 @@ async function executeDownloadSessionCommand(message) {
     }
 }
 
+function hasConnectedDevice() {
+    return state.isConnected || getOpenWifiDevices().length > 0;
+}
+
 async function executeConnectDeviceCommand(message) {
-    if (state.isConnected) {
+    if (hasConnectedDevice()) {
         await sendBridgeCommandResult(message.id, {
             success: true,
             action: "connect_device",
             alreadyConnected: true
+        });
+        return;
+    }
+
+    if (wifiDevices.length > 0) {
+        await connectAllWifiDevices(8000);
+        const devices = getOpenWifiDevices();
+        await sendBridgeCommandResult(message.id, {
+            success: devices.length > 0,
+            action: "connect_device",
+            connected: devices.length > 0,
+            sensorId: devices.length > 0 ? devices[0].sensorId : "-",
+            ...(devices.length > 0 ? {} : { error: "no WiFi device responded" })
         });
         return;
     }
@@ -753,7 +770,7 @@ async function executeConnectDeviceCommand(message) {
 }
 
 async function executeDisconnectDeviceCommand(message) {
-    if (!state.isConnected) {
+    if (!hasConnectedDevice()) {
         await sendBridgeCommandResult(message.id, {
             success: true,
             action: "disconnect_device",
@@ -763,11 +780,16 @@ async function executeDisconnectDeviceCommand(message) {
     }
 
     try {
-        await disconnectDevice(false);
+        for (const device of wifiDevices) {
+            disconnectWifiDevice(device);
+        }
+        if (state.isConnected) {
+            await disconnectDevice(false);
+        }
         await sendBridgeCommandResult(message.id, {
-            success: !state.isConnected,
+            success: !hasConnectedDevice(),
             action: "disconnect_device",
-            disconnected: !state.isConnected
+            disconnected: !hasConnectedDevice()
         });
     } catch (err) {
         await sendBridgeCommandResult(message.id, {
@@ -782,7 +804,7 @@ async function executeStartSessionCommand(message) {
     const payload = message.payload || {};
     const requestedName = typeof payload.name === "string" ? payload.name.trim() : "";
 
-    if (!state.isConnected) {
+    if (!hasConnectedDevice()) {
         await sendBridgeCommandResult(message.id, {
             success: false,
             action: "start_session",
@@ -791,12 +813,13 @@ async function executeStartSessionCommand(message) {
         return;
     }
 
-    if (state.currentSession && !state.currentSession.endIso) {
+    const alreadyRunning = getRunningSession();
+    if (alreadyRunning) {
         await sendBridgeCommandResult(message.id, {
             success: true,
             action: "start_session",
             alreadyRunning: true,
-            sessionId: state.currentSession.id
+            sessionId: alreadyRunning.id
         });
         return;
     }
@@ -814,6 +837,7 @@ async function executeStartSessionCommand(message) {
             success: started,
             action: "start_session",
             sessionId: startedSession ? startedSession.id : null,
+            sessionIds: getLiveSessions().map((session) => session.id),
             name: startedSession ? startedSession.name : "",
             running: !!startedSession && !startedSession.endIso
         });
@@ -827,8 +851,7 @@ async function executeStartSessionCommand(message) {
 }
 
 async function executeStopSessionCommand(message) {
-    const runningSession = (typeof getRunningSession === "function" && getRunningSession())
-        || (state.currentSession && !state.currentSession.endIso ? state.currentSession : null);
+    const runningSession = getRunningSession();
 
     if (!runningSession) {
         await sendBridgeCommandResult(message.id, {
@@ -841,13 +864,15 @@ async function executeStopSessionCommand(message) {
 
     const targetSessionId = runningSession.id;
     try {
-        stopSession(targetSessionId);
+        const targetSessionIds = getLiveSessions().map((session) => session.id);
+        stopSession();
         const stoppedSession = typeof getSessionById === "function" ? getSessionById(targetSessionId) : null;
         const stopped = !!stoppedSession && !!stoppedSession.endIso;
         await sendBridgeCommandResult(message.id, {
             success: stopped,
             action: "stop_session",
             sessionId: targetSessionId,
+            sessionIds: targetSessionIds,
             endIso: stoppedSession ? stoppedSession.endIso : null
         });
     } catch (err) {
@@ -886,6 +911,19 @@ async function sendBridgeCommandResult(commandId, result) {
 }
 
 async function executeQueryDeviceIdCommand(message) {
+    const wifiIds = getRecordableWifiDevices().map((device) => device.sensorId);
+    if (!state.isConnected && wifiIds.length > 0) {
+        await sendBridgeCommandResult(message.id, {
+            success: true,
+            action: "query_device_id",
+            sensorId: wifiIds[0],
+            deviceId: wifiIds[0],
+            deviceIds: wifiIds,
+            source: "wifi"
+        });
+        return;
+    }
+
     if (!state.isConnected) {
         await sendBridgeCommandResult(message.id, {
             success: false,

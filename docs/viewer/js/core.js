@@ -39,22 +39,12 @@ const state = {
     lastRxMs: 0,
     sensorId: "-",
     sessions: loadSessions(),
-    currentSession: null,
-    persistTimer: null,
-    xAutoRange: true,
-    isPanning: false,
-    lastPanX: 0
+    currentSession: null,       // session shown in the main chart
+    usbSession: null,           // session being recorded from the USB device
+    recordingName: "",          // session name entered when the recording was started
+    showSelectedSession: false, // keep the main chart open next to the WiFi devices
+    persistTimer: null
 };
-
-const datasets = Array.from({ length: 10 }, (_, ch) => ({
-    label: `D${ch}`,
-    data: [],
-    borderColor: DATASET_COLORS[ch],
-    backgroundColor: DATASET_COLORS[ch],
-    pointRadius: 0,
-    tension: 0,
-    borderWidth: 2
-}));
 
 const dom = {
     connectionToggleBtn: document.getElementById("connectionToggleBtn"),
@@ -76,24 +66,46 @@ const dom = {
     commDot: document.getElementById("commDot"),
     commText: document.getElementById("commText"),
     sessionInfo: document.getElementById("sessionInfo"),
+    wifiInfo: document.getElementById("wifiInfo"),
+    wifiForm: document.getElementById("wifiForm"),
+    wifiAddressInput: document.getElementById("wifiAddressInput"),
+    chartGrid: document.getElementById("chartGrid"),
+    mainCard: document.getElementById("mainCard"),
+    mainCardTitle: document.getElementById("mainCardTitle"),
+    mainCardCloseBtn: document.getElementById("mainCardCloseBtn"),
     chartCanvas: document.getElementById("chart")
 };
 
-const chart = new Chart(dom.chartCanvas, {
-    type: "line",
-    data: { datasets },
-    options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        parsing: false,
-        animation: false,
-        scales: {
-            x: { type: "linear", title: { display: true, text: "Time [s]" } },
-            y: { title: { display: true, text: "Current" } }
-        },
-        plugins: { legend: { position: "bottom" } }
-    }
-});
+// One chart with its data and zoom state. Used for the main chart and for each WiFi device.
+function createChartView(canvas) {
+    const viewDatasets = Array.from({ length: 10 }, (_, ch) => ({
+        label: `D${ch}`,
+        data: [],
+        borderColor: DATASET_COLORS[ch],
+        backgroundColor: DATASET_COLORS[ch],
+        pointRadius: 0,
+        tension: 0,
+        borderWidth: 2
+    }));
+    const viewChart = new Chart(canvas, {
+        type: "line",
+        data: { datasets: viewDatasets },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            parsing: false,
+            animation: false,
+            scales: {
+                x: { type: "linear", title: { display: true, text: "Time [s]" } },
+                y: { title: { display: true, text: "Current" } }
+            },
+            plugins: { legend: { position: "bottom", labels: { boxWidth: 16 } } }
+        }
+    });
+    return { chart: viewChart, datasets: viewDatasets, xAutoRange: true, isPanning: false, lastPanX: 0 };
+}
+
+const mainView = createChartView(dom.chartCanvas);
 
 function nowIso() {
     return new Date().toISOString();
@@ -114,7 +126,7 @@ function updateCommUi(isOk) {
 }
 
 function updateButtons() {
-    const running = !!state.currentSession && !state.currentSession.endIso;
+    const running = getLiveSessions().length > 0;
     const hasSensorId = !!state.sensorId && state.sensorId !== "-";
     const hasSavedSessions = state.sessions.length > 0;
 
@@ -123,7 +135,9 @@ function updateButtons() {
     dom.connectionToggleBtn.classList.toggle("primary", !state.isConnected);
     dom.connectionToggleBtn.classList.toggle("warn", state.isConnected);
 
-    dom.sessionToggleBtn.disabled = running ? false : (!state.isConnected || !hasSensorId);
+    dom.sessionToggleBtn.disabled = running
+        ? false
+        : !((state.isConnected && hasSensorId) || getRecordableWifiDevices().length > 0);
     dom.sessionToggleBtn.textContent = running ? "Stop Session" : "Start Session";
     dom.sessionToggleBtn.classList.toggle("primary", !running);
     dom.sessionToggleBtn.classList.toggle("warn", running);
@@ -132,6 +146,23 @@ function updateButtons() {
     dom.uploadBtn.disabled = false;
     dom.deleteBtn.disabled = !hasSavedSessions;
     dom.deleteAllBtn.disabled = !hasSavedSessions;
+    wifiDevices.forEach(updateWifiUi);
+    updateMainCard();
+}
+
+// With WiFi devices on screen, the main chart is only shown for USB or a selected session
+function updateMainCard() {
+    const hasWifiDevices = wifiDevices.length > 0;
+    dom.mainCard.hidden = hasWifiDevices && !state.isConnected && !state.showSelectedSession;
+    dom.mainCard.classList.toggle("plain", !hasWifiDevices);
+    dom.mainCardCloseBtn.hidden = !state.showSelectedSession || state.isConnected;
+
+    const session = state.currentSession;
+    if (session && session !== state.usbSession) {
+        dom.mainCardTitle.textContent = `Session: ${(session.name || "").trim() || new Date(session.startIso).toLocaleString("ja-JP")}`;
+    } else {
+        dom.mainCardTitle.textContent = state.isConnected ? "USB" : "Session";
+    }
 }
 
 function loadSessions() {
@@ -147,7 +178,13 @@ function loadSessions() {
 }
 
 function saveSessions() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.sessions));
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.sessions));
+    } catch (err) {
+        // Several devices fill the storage (about 5MB) faster. Recording goes on in memory.
+        console.error("Failed to save sessions", err);
+        setStatus("browser storage is full: download and delete old sessions (new data is kept only until this page is closed)");
+    }
     if (typeof scheduleViewerStateSync === "function") {
         scheduleViewerStateSync();
     }

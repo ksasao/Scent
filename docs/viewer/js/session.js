@@ -1,5 +1,62 @@
-﻿function startSession() {
-    if (!state.isConnected) {
+﻿function createSession(name, sensorId, startIso) {
+    const id = (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function")
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    return {
+        id,
+        name,
+        startIso,
+        endIso: null,
+        sensorId,
+        baselineCurrents: Array(10).fill(null),
+        baselineReady: false,
+        records: []
+    };
+}
+
+// Sessions that are being recorded now (one for each device)
+function getLiveSessions() {
+    return [state.usbSession, ...wifiDevices.map((device) => device.session)]
+        .filter((session) => session && !session.endIso);
+}
+
+function getRunningSession() {
+    return getLiveSessions()[0] || null;
+}
+
+function joinSessionName(baseName, label) {
+    return [baseName, label].filter(Boolean).join("_");
+}
+
+function notifySessionStarted(session) {
+    enqueueBridgeEvent("session_started", {
+        sessionId: session.id,
+        name: session.name,
+        sensorId: session.sensorId,
+        startIso: session.startIso
+    });
+}
+
+// A WiFi device that connects while the others are being recorded joins the recording
+function joinRunningRecording(device) {
+    if (getLiveSessions().length === 0 || (device.session && !device.session.endIso)) {
+        return;
+    }
+    const startIso = nowIso();
+    device.session = createSession(joinSessionName(state.recordingName, getWifiDeviceLabel(device)), device.sensorId, startIso);
+    resetWifiChart(device, Date.parse(startIso));
+    state.sessions.push(device.session);
+    saveSessions();
+    refreshSessionSelect();
+    updateButtons();
+    notifySessionStarted(device.session);
+    setStatus(`${getWifiDeviceLabel(device)} joined the recording`);
+}
+
+// Start one session for each connected device (USB and WiFi) with the same start time
+function startSession() {
+    const wifiSources = getRecordableWifiDevices();
+    if (!state.isConnected && wifiSources.length === 0) {
         setStatus("connect first");
         return;
     }
@@ -13,85 +70,106 @@
         return;
     }
 
+    const baseName = (dom.sessionNameInput.value || "").trim();
+    state.recordingName = baseName;
+    const startIso = nowIso();
+    const multiple = wifiSources.length + (state.isConnected ? 1 : 0) > 1;
+    // The device name keeps the sessions (and their ZIP files) apart
+    const sessionName = (label) => (multiple ? joinSessionName(baseName, label) : baseName);
+
+    const started = [];
+    if (state.isConnected) {
+        state.usbSession = createSession(sessionName("USB"), state.sensorId, startIso);
+        started.push(state.usbSession);
+    }
+    for (const device of wifiSources) {
+        device.session = createSession(sessionName(getWifiDeviceLabel(device)), device.sensorId, startIso);
+        resetWifiChart(device, Date.parse(startIso));
+        started.push(device.session);
+    }
+
     clearChartData();
-    const sid = (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function")
-        ? globalThis.crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-
-    state.currentSession = {
-        id: sid,
-        name: (dom.sessionNameInput.value || "").trim(),
-        startIso: nowIso(),
-        endIso: null,
-        sensorId: state.sensorId,
-        baselineCurrents: Array(10).fill(null),
-        baselineReady: false,
-        records: []
-    };
-
-    state.sessions.push(state.currentSession);
+    state.showSelectedSession = false;
+    state.currentSession = started[0];
+    state.sessions.push(...started);
     saveSessions();
     refreshSessionSelect();
     dom.sessionSelect.value = state.currentSession.id;
     updateSessionInfo();
     updateButtons();
-    if (typeof enqueueBridgeEvent === "function") {
-        enqueueBridgeEvent("session_started", {
-            sessionId: state.currentSession.id,
-            name: state.currentSession.name,
-            sensorId: state.currentSession.sensorId,
-            startIso: state.currentSession.startIso
-        });
-    }
-    setStatus("session started");
+    started.forEach(notifySessionStarted);
+    setStatus(started.length > 1 ? `session started (${started.length} devices)` : "session started");
 }
 
-function getRunningSession() {
-    for (let i = state.sessions.length - 1; i >= 0; i -= 1) {
-        const session = state.sessions[i];
-        if (session && !session.endIso) {
-            return session;
-        }
-    }
-    return null;
-}
-
-function stopSession(sessionId = null) {
-    let target = null;
-    if (sessionId) {
-        target = getSessionById(sessionId);
-        if (target && target.endIso) {
-            target = null;
-        }
-    }
-    if (!target && state.currentSession && !state.currentSession.endIso) {
-        target = state.currentSession;
-    }
-    if (!target) {
-        target = getRunningSession();
-    }
-    if (!target) {
+function endSessions(sessions) {
+    const targets = sessions.filter((session) => session && !session.endIso);
+    if (targets.length === 0) {
         return;
     }
-
-    state.currentSession = target;
-    target.endIso = nowIso();
+    const endIso = nowIso();
+    for (const session of targets) {
+        session.endIso = endIso;
+    }
     saveSessions();
     refreshSessionSelect();
-    dom.sessionSelect.value = target.id;
+    if (state.currentSession) {
+        dom.sessionSelect.value = state.currentSession.id;
+    }
     updateSessionInfo();
     updateButtons();
-    if (typeof enqueueBridgeEvent === "function") {
+    for (const session of targets) {
         enqueueBridgeEvent("session_ended", {
-            sessionId: target.id,
-            name: target.name,
-            sensorId: target.sensorId,
-            startIso: target.startIso,
-            endIso: target.endIso,
-            records: target.records.length
+            sessionId: session.id,
+            name: session.name,
+            sensorId: session.sensorId,
+            startIso: session.startIso,
+            endIso: session.endIso,
+            records: session.records.length
         });
     }
     setStatus("session ended");
+}
+
+function stopSession() {
+    endSessions(getLiveSessions());
+}
+
+// Add one measurement to a running session
+function recordRow(session, row) {
+    if (!session || session.endIso) {
+        return;
+    }
+    const t = (Date.now() - Date.parse(session.startIso)) / 1000;
+
+    if (session.baselineCurrents[row.ch] === null) {
+        session.baselineCurrents[row.ch] = row.current;
+    }
+    if (!session.baselineReady) {
+        session.baselineReady = session.baselineCurrents.every((v) => v !== null);
+    }
+
+    const record = {
+        t,
+        ch: row.ch,
+        temp: row.temp,
+        humidity: row.humidity,
+        pressure: row.pressure,
+        current: row.current
+    };
+    session.records.push(record);
+    schedulePersist();
+    enqueueBridgeEvent("data_record", {
+        sessionId: session.id,
+        sensorId: session.sensorId,
+        record
+    });
+
+    if (session === state.currentSession) {
+        updateSessionInfo();
+        if (session.baselineReady) {
+            appendChartPoint(mainView, row.ch, t, row.current - session.baselineCurrents[row.ch]);
+        }
+    }
 }
 
 function getSelectedSession() {
@@ -398,6 +476,7 @@ async function importSessionZip(file) {
 
     state.sessions.push(session);
     state.currentSession = session;
+    state.showSelectedSession = true;
     saveSessions();
     refreshSessionSelect();
     dom.sessionSelect.value = session.id;
@@ -415,16 +494,20 @@ function deleteSelectedSession() {
     const yes = window.confirm("Delete selected session from local storage?");
     if (!yes) return;
 
+    if (!session.endIso) {
+        session.endIso = nowIso(); // stop recording into the deleted session
+    }
     state.sessions = state.sessions.filter((s) => s.id !== session.id);
     saveSessions();
     refreshSessionSelect();
 
     if (state.currentSession && state.currentSession.id === session.id) {
         state.currentSession = null;
+        state.showSelectedSession = false;
         clearChartData();
         updateSessionInfo();
-        updateButtons();
     }
+    updateButtons();
 }
 
 function deleteAllSessions() {
@@ -442,8 +525,12 @@ function deleteAllSessions() {
         return;
     }
 
+    for (const session of getLiveSessions()) {
+        session.endIso = nowIso(); // stop recording into the deleted sessions
+    }
     state.sessions = [];
     state.currentSession = null;
+    state.showSelectedSession = false;
     clearChartData();
     saveSessions();
     refreshSessionSelect();

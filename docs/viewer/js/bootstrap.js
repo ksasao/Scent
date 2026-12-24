@@ -13,6 +13,7 @@ function onSessionSelectChanged() {
         return;
     }
     state.currentSession = selected;
+    state.showSelectedSession = true;
     drawCurrentSession();
     updateSessionInfo();
     updateButtons();
@@ -29,8 +30,7 @@ async function toggleConnection() {
 }
 
 function toggleSession() {
-    const running = !!state.currentSession && !state.currentSession.endIso;
-    if (running) {
+    if (getLiveSessions().length > 0) {
         stopSession();
     } else {
         startSession();
@@ -73,25 +73,31 @@ dom.deleteBtn.addEventListener("click", deleteSelectedSession);
 dom.deleteAllBtn.addEventListener("click", deleteAllSessions);
 dom.sessionSelect.addEventListener("change", onSessionSelectChanged);
 
-dom.chartCanvas.addEventListener("wheel", onWheelZoom, { passive: false });
-dom.chartCanvas.addEventListener("mousedown", onPanStart);
-dom.chartCanvas.addEventListener("mousemove", onPanMove);
-dom.chartCanvas.addEventListener("mouseleave", onPanEnd);
-window.addEventListener("mouseup", onPanEnd);
+dom.mainCardCloseBtn.addEventListener("click", () => {
+    state.showSelectedSession = false;
+    updateButtons();
+});
 
-if (window.ResizeObserver) {
-    const resizeObserver = new ResizeObserver(() => chart.resize());
-    resizeObserver.observe(dom.chartCanvas.parentElement);
-}
+bindChartView(mainView);
+initializeWifiDevices();
 
 if (typeof initializeBridgeControls === "function") {
     initializeBridgeControls();
+}
+
+// Sessions left open by a closed or crashed page are not recorded any more
+for (const session of state.sessions) {
+    if (!session.endIso) {
+        const last = session.records[session.records.length - 1];
+        session.endIso = new Date(Date.parse(session.startIso) + (last ? last.t * 1000 : 0)).toISOString();
+    }
 }
 
 refreshSessionSelect();
 if (state.sessions.length > 0) {
     dom.sessionSelect.value = state.sessions[state.sessions.length - 1].id;
     onSessionSelectChanged();
+    state.showSelectedSession = wifiDevices.length === 0;
 } else {
     updateSessionInfo();
 }
@@ -145,8 +151,8 @@ if (dom.refreshPortsBtn) {
 setInterval(maybeUpdateCommHealth, 1000);
 
 window.addEventListener("beforeunload", () => {
-    if (state.currentSession && !state.currentSession.endIso) {
-        state.currentSession.endIso = nowIso();
+    for (const session of getLiveSessions()) {
+        session.endIso = nowIso();
     }
     saveSessions();
 });
